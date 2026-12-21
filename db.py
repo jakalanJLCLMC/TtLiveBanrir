@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS senders (
     phone TEXT,
     email TEXT,
     password_hash TEXT,
+    password_enc TEXT,
     cookie_enc TEXT,
     proxy TEXT,
     geo TEXT DEFAULT 'id',
@@ -55,11 +56,17 @@ CREATE TABLE IF NOT EXISTS otps (
 );
 """
 
+def _ensure_column(conn, table: str, col: str, ddl: str):
+    cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+    if col not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+
 def connect() -> sqlite3.Connection:
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _ensure_column(conn, "senders", "password_enc", "password_enc TEXT")
     conn.commit()
     return conn
 
