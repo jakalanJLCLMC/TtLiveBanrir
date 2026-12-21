@@ -1,4 +1,2 @@
-bcrypt
-cryptography
 python-dotenv
 requests
