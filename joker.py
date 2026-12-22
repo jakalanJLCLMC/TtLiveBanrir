@@ -9,6 +9,8 @@ PROXIES_FILE = BASE / "proxies.txt"
 TARGETS_FILE = BASE / "targets.json"
 
 LIVE_DETAIL = "https://www.tiktok.com/api/live/detail/?aid=1988&uniqueId={uid}"
+LIVE_PAGE = "https://www.tiktok.com/@{uid}/live"
+WEBCAST_INFO = "https://webcast.tiktok.com/webcast/room/info_by_user/?unique_id={uid}"
 WEBCAST_REPORT = "https://webcast.tiktok.com/webcast/room/report/"
 
 REASONS = {
@@ -134,23 +136,23 @@ def load_targets():
 def save_targets(targets):
     TARGETS_FILE.write_text(json.dumps(targets, indent=2))
 
-# ---------- resolve (short link + long link + @username) ----------
+# ---------- resolve ----------
 def _follow(url, hops=5):
-    """follow redirect (short link -> long URL). return (final_url, html_snippet)"""
     u = url.strip()
     ua = random.choice(UA_POOL)
     for _ in range(hops):
-        req = urllib.request.Request(u, method="GET", headers={"User-Agent": ua})
+        req = urllib.request.Request(u, method="GET", headers={
+            "User-Agent": ua,
+            "Accept-Language": "id-ID,id;q=0.9,en;q=0.8",
+            "Referer": "https://www.tiktok.com/",
+        })
         try:
             with _opener(None).open(req, timeout=10) as r:
                 final = r.geturl()
-                html = r.read(200000).decode("utf-8", "replace")
+                html = r.read(300000).decode("utf-8", "replace")
                 return final, html
         except urllib.error.HTTPError as e:
-            try:
-                loc = e.headers.get("Location")
-            except Exception:
-                loc = None
+            loc = e.headers.get("Location") if hasattr(e, "headers") else None
             if loc:
                 u = loc
                 continue
@@ -169,7 +171,6 @@ def _extract_uid(text):
         r"uniqueId=([\w.\-]+)",
         r'property="og:url"\s+content="[^"]*@([\w.\-]+)',
         r'"uniqueId"\s*:\s*"([\w.\-]+)"',
-        r"@([\w.\-]{2,30})",
     ]
     for p in patterns:
         m = re.search(p, text)
@@ -177,38 +178,97 @@ def _extract_uid(text):
             return m.group(1).strip().lstrip("@")
     return None
 
+def _extract_room_id(text):
+    if not text:
+        return None
+    patterns = [
+        r'"roomId"\s*:\s*"(\d{15,22})"',
+        r'"roomId"\s*:\s*(\d{15,22})',
+        r'"room_id"\s*:\s*"(\d{15,22})"',
+        r'"room_id"\s*:\s*(\d{15,22})',
+        r'room_id=(\d{15,22})',
+    ]
+    for p in patterns:
+        m = re.search(p, text)
+        if m:
+            return m.group(1)
+    return None
+
 def resolve_room(url_or_uid):
     raw = url_or_uid.strip()
+    html_cache = ""
+    final_url = ""
     if raw.startswith("@"):
         uid = raw.lstrip("@").strip()
     elif raw.startswith("http"):
         uid = _extract_uid(raw)
         if not uid:
             print("[*] short link -> follow redirect...")
-            final, html = _follow(raw)
-            print(f"[*] final url: {final[:120]}")
-            uid = _extract_uid(final) or _extract_uid(html)
+            final_url, html_cache = _follow(raw)
+            print(f"[*] final url: {final_url[:160]}")
+            uid = _extract_uid(final_url) or _extract_uid(html_cache)
     else:
         uid = raw.split("?")[0].lstrip("@").strip()
 
     if not uid:
-        print("[x] username tidak ketemu. buka link di browser, copy URL yang ada @user/live")
+        print("[x] username tidak ketemu.")
         return None
 
     print(f"[*] unique_id: @{uid}")
-    status, body = _http(LIVE_DETAIL.format(uid=uid), headers={"User-Agent": random.choice(UA_POOL)})
-    if status != 200:
-        print(f"[x] live detail HTTP {status}")
+
+    # 1) roomId dari HTML live page / hasil follow
+    room_id = _extract_room_id(html_cache)
+    page_html = html_cache
+    if not room_id:
+        status, page_html = _http(LIVE_PAGE.format(uid=uid), headers={
+            "User-Agent": random.choice(UA_POOL),
+            "Accept-Language": "id-ID,id;q=0.9,en;q=0.8",
+            "Referer": "https://www.tiktok.com/",
+        })
+        print(f"[*] live page HTTP {status}")
+        if status == 200:
+            room_id = _extract_room_id(page_html)
+
+    # 2) webcast info_by_user
+    if not room_id:
+        status, body = _http(WEBCAST_INFO.format(uid=uid), headers={
+            "User-Agent": random.choice(UA_POOL),
+            "Referer": "https://www.tiktok.com/",
+            "Accept": "application/json, text/plain, */*",
+        })
+        print(f"[*] webcast info_by_user HTTP {status}")
+        if status == 200:
+            try:
+                j = json.loads(body)
+                room_id = _extract_room_id(body) or str((j.get("data") or {}).get("room", {}).get("id", "") or "")
+            except Exception:
+                room_id = _extract_room_id(body)
+
+    # 3) fallback api/live/detail (jarang jalan tanpa cookie)
+    if not room_id:
+        status, body = _http(LIVE_DETAIL.format(uid=uid), headers={
+            "User-Agent": random.choice(UA_POOL),
+            "Referer": f"https://www.tiktok.com/@{uid}/live",
+        })
+        print(f"[*] api/live/detail HTTP {status}")
+        if status == 200:
+            try:
+                j = json.loads(body)
+                room = (j.get("data") or {}).get("liveRoom") or j.get("liveRoom")
+                if room and room.get("roomId"):
+                    room_id = str(room["roomId"])
+            except Exception:
+                pass
+
+    if not room_id or not str(room_id).isdigit():
+        print("[x] room_id tidak ketemu — live mungkin offline / blokir IP.")
         return None
-    try:
-        j = json.loads(body)
-    except Exception:
-        print("[x] response bukan JSON")
-        return None
-    room = (j.get("data") or {}).get("liveRoom") or j.get("liveRoom")
-    if not room or not room.get("roomId"):
-        return None
-    return {"unique_id": uid, "room_id": str(room["roomId"]), "title": room.get("title", "")}
+
+    title = ""
+    m = re.search(r'"title"\s*:\s*"([^"]{1,120})"', page_html or "")
+    if m:
+        title = m.group(1)
+    return {"unique_id": uid, "room_id": str(room_id), "title": title}
 
 # ---------- attack ----------
 def report_once(room_id, account, proxies, reason_code):
