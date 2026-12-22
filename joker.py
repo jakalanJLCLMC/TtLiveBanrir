@@ -1,5 +1,4 @@
 # language: Python 3.11, file: joker.py, target: Termux/Linux
-# standalone stdlib only: webcast report + inline signer + proxy rotation + menu 1-6
 import os, sys, re, json, time, random, string, hashlib, urllib.parse, urllib.request, urllib.error, threading
 from pathlib import Path
 
@@ -8,7 +7,6 @@ ACCOUNTS_FILE = BASE / "accounts.json"
 PROXIES_FILE = BASE / "proxies.txt"
 TARGETS_FILE = BASE / "targets.json"
 
-LIVE_DETAIL = "https://www.tiktok.com/api/live/detail/?aid=1988&uniqueId={uid}"
 LIVE_PAGE = "https://www.tiktok.com/@{uid}/live"
 API_LIVE_USER = "https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId={uid}"
 WEBCAST_INFO = "https://webcast.tiktok.com/webcast/room/info_by_user/?unique_id={uid}&aid=1988"
@@ -80,7 +78,7 @@ def _http(url, data=None, headers=None, proxy=None, timeout=12):
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")
     except Exception as e:
-        return -1, str(e)
+        return -1, f"CONN_ERR: {e}"
 
 def clear():
     os.system("clear" if os.name == "posix" else "cls")
@@ -123,7 +121,6 @@ def load_targets():
 def save_targets(targets):
     TARGETS_FILE.write_text(json.dumps(targets, indent=2))
 
-# ---------- recursive room_id finder ----------
 def _valid_rid(v):
     s = str(v)
     return s.isdigit() and 15 <= len(s) <= 22
@@ -218,16 +215,12 @@ def resolve_room(url_or_uid):
             uid = _extract_uid(final_url) or _extract_uid(html_cache)
     else:
         uid = raw.split("?")[0].lstrip("@").strip()
-
     if not uid:
         print("[x] username tidak ketemu.")
         return None
     print(f"[*] unique_id: @{uid}")
-
     room_id = _regex_room_id(html_cache)
     title = ""
-
-    # 1) api-live/user/room
     if not room_id:
         st, body = _http(API_LIVE_USER.format(uid=uid), headers={
             "User-Agent": random.choice(UA_POOL),
@@ -239,10 +232,6 @@ def resolve_room(url_or_uid):
                 room_id = _find_room_id(json.loads(body)) or _regex_room_id(body)
             except Exception:
                 room_id = _regex_room_id(body)
-            if not room_id:
-                print(f"[debug] body: {body[:220]}")
-
-    # 2) webcast info_by_user
     if not room_id:
         st, body = _http(WEBCAST_INFO.format(uid=uid), headers={
             "User-Agent": random.choice(UA_POOL),
@@ -254,10 +243,6 @@ def resolve_room(url_or_uid):
                 room_id = _find_room_id(json.loads(body)) or _regex_room_id(body)
             except Exception:
                 room_id = _regex_room_id(body)
-            if not room_id:
-                print(f"[debug] body: {body[:220]}")
-
-    # 3) live page HTML
     if not room_id:
         st, page = _http(LIVE_PAGE.format(uid=uid), headers={
             "User-Agent": random.choice(UA_POOL),
@@ -266,22 +251,9 @@ def resolve_room(url_or_uid):
         print(f"[*] live page HTTP {st}")
         if st == 200:
             room_id = _regex_room_id(page)
-
-    # 4) fallback api/live/detail signed
-    if not room_id:
-        ua = random.choice(UA_POOL)
-        q = _sign_params({"aid": "1988", "uniqueId": uid}, ua)
-        qs = urllib.parse.urlencode(q)
-        st, body = _http(f"https://www.tiktok.com/api/live/detail/?{qs}", headers={
-            "User-Agent": ua, "Referer": f"https://www.tiktok.com/@{uid}/live"})
-        print(f"[*] api/live/detail HTTP {st}")
-        if st == 200:
-            room_id = _regex_room_id(body)
-
     if not room_id:
         print("[x] room_id tidak ketemu — live lagi offline / region blok.")
         return None
-
     m = re.search(r'"title"\s*:\s*"([^"]{1,120})"', html_cache or "")
     if m:
         title = m.group(1)
@@ -301,7 +273,7 @@ def report_once(room_id, account, proxies, reason_code):
     t0 = time.time()
     status, body = _http(WEBCAST_REPORT, data=signed, headers=headers, proxy=proxy)
     ms = int((time.time() - t0) * 1000)
-    verdict, code, need_cap = "ERROR", -1, None
+    verdict, code, need_cap, snippet = "ERROR", -1, None, ""
     if status == 200:
         try:
             j = json.loads(body)
@@ -312,7 +284,9 @@ def report_once(room_id, account, proxies, reason_code):
             verdict = "REJECTED"
     elif status == 429:
         verdict = "RATE_LIMITED"
-    return verdict, status, ms, proxy, account.get("device_id", ""), code, need_cap
+    if verdict != "ACCEPTED":
+        snippet = (body or "").replace("\n", " ")[:180]
+    return verdict, status, ms, proxy, account.get("device_id", ""), code, need_cap, snippet
 
 def attack_target(target, reason_code, rounds=1):
     accounts = load_accounts()
@@ -328,7 +302,7 @@ def attack_target(target, reason_code, rounds=1):
             with lock:
                 if rounds > 0 and stats["total"] >= rounds * len(accounts) * PARALLEL_PER_ACCOUNT:
                     stop.set(); return
-            v, st, ms, proxy, dev, code, cap = report_once(room_id, acc, proxies, reason_code)
+            v, st, ms, proxy, dev, code, cap, snip = report_once(room_id, acc, proxies, reason_code)
             with lock:
                 stats["total"] += 1
                 if v == "ACCEPTED": stats["accepted"] += 1
@@ -337,6 +311,8 @@ def attack_target(target, reason_code, rounds=1):
                 else: stats["error"] += 1
                 p = (proxy or "direct").replace("http://", "").split("@")[-1]
                 print(f"[{v}] HTTP={st} {ms}ms dev={dev} reason={reason_code} proxy={p} code={code} cap={cap}")
+                if snip:
+                    print(f"    body: {snip}")
             time.sleep(random.uniform(*DELAY_RANGE))
 
     threads = []
