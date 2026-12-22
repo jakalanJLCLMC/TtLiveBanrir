@@ -1,7 +1,7 @@
 # language: Python 3.11, file: joker.py, target: Termux/Linux
 import os, sys, re, json, time, random, threading, urllib.parse, urllib.request, urllib.error
 from pathlib import Path
-from tiktok_sign import sign as tt_sign
+from tiktok_sign import sign as tt_sign, pick_ms_token
 
 BASE = Path(__file__).resolve().parent
 ACCOUNTS_FILE = BASE / "accounts.json"
@@ -248,7 +248,7 @@ def report_once(room_id, account, proxies, reason_code):
     ]
 
     try:
-        signed_query, _ = tt_sign(pairs, ua, ms_token="")
+        signed_query, sign_headers = tt_sign(pairs, ua, ms_token=pick_ms_token())
     except Exception as e:
         return "ERROR", -1, 0, proxy, account.get("device_id", ""), -1, None, f"SIGN_ERR: {e}"
 
@@ -260,6 +260,9 @@ def report_once(room_id, account, proxies, reason_code):
         "Accept": "application/json, text/plain, */*",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
     }
+    if isinstance(sign_headers, dict):
+        for k, v in sign_headers.items():
+            headers[str(k)] = str(v)
 
     t0 = time.time()
     status, body = _http_raw(url, method="POST", body=b"", headers=headers, proxy=proxy)
