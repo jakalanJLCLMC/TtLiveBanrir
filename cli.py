@@ -2,7 +2,7 @@
 import sys, os
 from auth import (create_owner, login_owner, login_verified, current_session,
                   logout, create_verified, list_verified, revoke_verified)
-from senders import (sign_up_phone, sign_in_password, add_cookie_sender,
+from senders import (sign_in_password, add_cookie_sender,
                      list_senders, remove_sender, get_senders_for_flood)
 from flooder import resolve_room, run_flood
 
@@ -41,21 +41,18 @@ def first_run():
 def add_sender_flow(owner_id: int):
     while True:
         header("Tambah Sender (Kontribusi)")
-        print("  1. Sign Up  — nomor (Norway/ID/MY/US dll) + OTP TikTok real")
-        print("  2. Sign In  — username/email + password TikTok")
-        print("  3. Paste cookie TikTok langsung")
+        print("  1. Paste cookie TikTok  — RECOMMENDED (dari Kiwi browser)")
+        print("  2. Sign In otomatis     — username/email + password TikTok")
         print("  0. Kembali")
         c = _in("\n  > ")
         if c == "0":
             return
         if c == "1":
-            phone = _in("  nomor (+47/+62/+60/+1...) : ")
-            username = _in("  username tiktok            : ")
-            pw = _in("  password tiktok (ops.)     : ")
-            email = _in("  email (opsional)           : ")
-            proxy = _in("  proxy (opsional)           : ")
-            geo = _in("  geo [id/no/my/us]          : ", "no")
-            ok, msg = sign_up_phone(owner_id, phone, username, pw, email, proxy, geo)
+            cookie = _in("  cookie (sessionid=...) : ")
+            username = _in("  username (ops.)        : ")
+            proxy = _in("  proxy (ops.)           : ")
+            geo = _in("  geo [id/no/my/us]      : ", "id")
+            ok, msg = add_cookie_sender(owner_id, cookie, username, proxy=proxy, geo=geo)
             print(f"\n  {'✔' if ok else '✘'} {msg}")
             if ok:
                 print("  Terima kasih telah berkontribusi — sender masuk pool global.")
@@ -67,14 +64,10 @@ def add_sender_flow(owner_id: int):
             geo = _in("  geo [id/no/my/us]    : ", "no")
             ok, msg = sign_in_password(owner_id, ident, pw, proxy, geo)
             print(f"\n  {'✔' if ok else '✘'} {msg}")
-            input("\n  [Enter] lanjut...")
-        elif c == "3":
-            cookie = _in("  cookie (sessionid=...) : ")
-            username = _in("  username (ops.)        : ")
-            proxy = _in("  proxy (ops.)           : ")
-            geo = _in("  geo                    : ", "id")
-            ok, msg = add_cookie_sender(owner_id, cookie, username, proxy=proxy, geo=geo)
-            print(f"\n  {'✔' if ok else '✘'} {msg}")
+            if ok:
+                print("  Terima kasih telah berkontribusi.")
+            else:
+                print("  Tips: kalau API gagal, pakai opsi 1 (paste cookie dari Kiwi).")
             input("\n  [Enter] lanjut...")
 
 def start_ban_flow():
@@ -105,7 +98,8 @@ def show_senders():
         print("  (kosong)")
     for s in rows:
         print(f"  #{s['id']} by={s['owner_id']} user={s['username']} phone={s['phone']} "
-              f"geo={s['geo']} cookie={'yes' if s['has_cookie'] else 'no'} active={s['active']}")
+              f"geo={s['geo']} proxy={'yes' if s['proxy'] else 'no'} "
+              f"cookie={'yes' if s['has_cookie'] else 'no'} active={s['active']}")
     input("\n  [Enter]...")
 
 def owner_menu(sess: dict):
