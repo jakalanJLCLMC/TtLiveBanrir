@@ -6,7 +6,8 @@ API_LIVE_USER = "https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=
 WEBCAST_INFO = "https://webcast.tiktok.com/webcast/room/info_by_user/?unique_id={uid}&aid=1988"
 WEBCAST_REPORT = "https://webcast.tiktok.com/webcast/room/report/"
 WEB_REPORT = "https://www.tiktok.com/api/live/report/"
-UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+UA_WIN = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 def http(url, method="GET", body=None, headers=None, timeout=12):
     headers = headers or {}
@@ -31,13 +32,11 @@ def _rid_from(text):
 
 def resolve_room_id(uid):
     for url in (API_LIVE_USER.format(uid=uid), WEBCAST_INFO.format(uid=uid)):
-        st, body = http(url, headers={"User-Agent": UA, "Referer": "https://www.tiktok.com/"})
-        print(f"resolve HTTP {st}")
+        st, body = http(url, headers={"User-Agent": UA_WIN, "Referer": "https://www.tiktok.com/"})
         if st == 200:
             r = _rid_from(body)
             if r: return r
-    st, page = http(LIVE_PAGE.format(uid=uid), headers={"User-Agent": UA, "Referer": "https://www.tiktok.com/"})
-    print(f"live page HTTP {st}")
+    st, page = http(LIVE_PAGE.format(uid=uid), headers={"User-Agent": UA_WIN, "Referer": "https://www.tiktok.com/"})
     return _rid_from(page) if st == 200 else None
 
 def show(tag, st, body):
@@ -45,6 +44,27 @@ def show(tag, st, body):
 
 def gen_ms():
     return "".join(random.choice(string.ascii_letters + string.digits + "-_") for _ in range(107))
+
+def xb_sign(params, ua):
+    import xbogus as xb
+    qs = urllib.parse.urlencode(params)
+    for fn in ("sign", "x_bogus", "xbogus", "gen_xbogus", "get_x_bogus"):
+        if hasattr(xb, fn):
+            f = getattr(xb, fn)
+            try:
+                res = f(qs, ua)
+            except TypeError:
+                try:
+                    res = f(params, ua)
+                except TypeError:
+                    res = f(ua, qs)
+            if isinstance(res, tuple):
+                return res[0], (res[1] if len(res) > 1 else {})
+            if isinstance(res, str):
+                if "X-Bogus=" in res:
+                    return res, {}
+                return qs + "&X-Bogus=" + res, {}
+    raise RuntimeError("xbogus fn not found: " + str(dir(xb)))
 
 def main():
     arg = sys.argv[1] if len(sys.argv) > 1 else input("room_id / @username: ").strip()
@@ -55,36 +75,31 @@ def main():
     base = {"room_id": rid, "room": rid, "reason": "209", "reporter_user_id": "0",
             "device_id": "056007", "aid": "1988", "app_name": "webcast"}
     qs = urllib.parse.urlencode(base)
-    hc = {"User-Agent": UA, "Referer": "https://www.tiktok.com/", "Origin": "https://www.tiktok.com",
+    hc = {"User-Agent": UA_WIN, "Referer": "https://www.tiktok.com/", "Origin": "https://www.tiktok.com",
           "Accept": "application/json, text/plain, */*"}
     ct = {"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"}
+    ms = gen_ms()
 
-    st, b = http(WEBCAST_REPORT, "POST", qs.encode(), {**hc, **ct}); show("A post-form-nosign", st, b)
-    st, b = http(WEBCAST_REPORT + "?" + qs, "GET", None, hc);         show("B get-query-nosign", st, b)
-    st, b = http(WEBCAST_REPORT + "?" + qs, "POST", b"", hc);         show("C post-query-nosign", st, b)
-
-    minimal = {"room": rid, "reason": "209", "reporter_user_id": "0", "device_id": "056007", "aid": "1988"}
-    qsm = urllib.parse.urlencode(minimal)
-    st, b = http(WEBCAST_REPORT, "POST", qsm.encode(), {**hc, **ct}); show("D post-form-minimal", st, b)
-
+    # xbogus klasik
     try:
-        from tiktok_sign import sign as tt_sign, pick_ms_token
-        try:
-            ms = pick_ms_token({})
-        except Exception as e:
-            print("pick_ms_token err:", repr(e))
-            ms = ""
-        if not ms:
-            ms = gen_ms()
-        print("msToken len:", len(ms))
-
-        sq, sh = tt_sign(list(base.items()), UA, ms_token=ms)
-        he = {**hc}; he.update({str(k): str(v) for k, v in (sh or {}).items()})
-        st, b = http(WEBCAST_REPORT + "?" + sq, "POST", b"", he);              show("E xgnarly-query", st, b)
-        st, b = http(WEBCAST_REPORT + "?" + sq, "POST", qs.encode(), {**he, **ct}); show("F xgnarly-query+body", st, b)
-        st, b = http(WEB_REPORT + "?" + sq, "POST", qs.encode(), {**he, **ct});      show("G web-api-report", st, b)
+        b_base = {**base, "msToken": ms}
+        sqx, shx = xb_sign(b_base, UA_WIN)
+        hex_ = {**hc}; hex_.update({str(k): str(v) for k, v in (shx or {}).items()})
+        st, b = http(WEBCAST_REPORT + "?" + sqx, "POST", b"", hex_);                 show("H webcast-xbogus-query", st, b)
+        st, b = http(WEBCAST_REPORT + "?" + sqx, "POST", qs.encode(), {**hex_, **ct}); show("I webcast-xbogus-body", st, b)
+        st, b = http(WEB_REPORT + "?" + sqx, "POST", qs.encode(), {**hex_, **ct});     show("J www-report-xbogus", st, b)
     except Exception as e:
-        print("[E/F/G] sign err:", repr(e))
+        print("[H/I/J] xbogus err:", repr(e))
+
+    # tiktok_sign + UA windows
+    try:
+        from tiktok_sign import sign as tt_sign
+        sq, sh = tt_sign(list(base.items()), UA_WIN, ms_token=ms)
+        he = {**hc}; he.update({str(k): str(v) for k, v in (sh or {}).items()})
+        st, b = http(WEBCAST_REPORT + "?" + sq, "POST", qs.encode(), {**he, **ct}); show("K webcast-xgnarly-win", st, b)
+        st, b = http(WEB_REPORT + "?" + sq, "POST", qs.encode(), {**he, **ct});      show("L www-report-xgnarly-win", st, b)
+    except Exception as e:
+        print("[K/L] tiktok_sign err:", repr(e))
 
 if __name__ == "__main__":
     main()
