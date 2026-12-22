@@ -37,10 +37,11 @@ def resolve_room_id(uid):
             r = _rid_from(body)
             if r: return r
     st, page = http(LIVE_PAGE.format(uid=uid), headers={"User-Agent": UA, "Referer": "https://www.tiktok.com/"})
+    print(f"live page HTTP {st}")
     return _rid_from(page) if st == 200 else None
 
 def show(tag, st, body):
-    print(f"[{tag}] HTTP {st} -> {body[:240]!r}")
+    print(f"[{tag}] HTTP {st} -> {body[:260]!r}")
 
 def gen_ms():
     return "".join(random.choice(string.ascii_letters + string.digits + "-_") for _ in range(107))
@@ -72,11 +73,14 @@ def main():
             ms = pick_ms_token({})
         except Exception as e:
             print("pick_ms_token err:", repr(e))
+            ms = ""
+        if not ms:
             ms = gen_ms()
         print("msToken len:", len(ms))
+
         sq, sh = tt_sign(list(base.items()), UA, ms_token=ms)
         he = {**hc}; he.update({str(k): str(v) for k, v in (sh or {}).items()})
-        st, b = http(WEBCAST_REPORT + "?" + sq, "POST", b"", he);         show("E xgnarly-query", st, b)
+        st, b = http(WEBCAST_REPORT + "?" + sq, "POST", b"", he);              show("E xgnarly-query", st, b)
         st, b = http(WEBCAST_REPORT + "?" + sq, "POST", qs.encode(), {**he, **ct}); show("F xgnarly-query+body", st, b)
         st, b = http(WEB_REPORT + "?" + sq, "POST", qs.encode(), {**he, **ct});      show("G web-api-report", st, b)
     except Exception as e:
