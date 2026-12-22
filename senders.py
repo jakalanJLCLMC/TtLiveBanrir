@@ -1,10 +1,7 @@
 # language: Python 3.11, file: senders.py, target: Termux/Linux
 from db import connect, now
-from security import encrypt, decrypt, hash_password, verify_password
-from tiktok_login import request_phone_otp, verify_phone_otp, login_password
-
-def _valid_phone(p: str) -> bool:
-    return bool(p) and p.startswith("+") and p[1:].isdigit() and 8 <= len(p) <= 16
+from security import encrypt, decrypt
+from tiktok_login import login_password
 
 def _upsert_sender(owner_id: int, username=None, phone=None, email=None,
                    password=None, cookie=None, proxy=None, geo="id") -> int:
@@ -37,30 +34,11 @@ def _upsert_sender(owner_id: int, username=None, phone=None, email=None,
     conn.close()
     return sid
 
-def sign_up_phone(owner_id: int, phone: str, username: str, password: str = "",
-                  email: str = "", proxy: str = "", geo: str = "id"):
-    if not _valid_phone(phone):
-        return False, "nomor harus diawali + dan angka (contoh +4792995659)"
-    ok, ticket = request_phone_otp(phone)
-    if not ok:
-        return False, f"TikTok gagal kirim OTP ke {phone}: {ticket}"
-    print(f"  [*] TikTok kirim OTP ke {phone} — cek SMS/tool nomor lu")
-    code = input("  kode OTP TikTok: ").strip()
-    if not code:
-        return False, "OTP kosong"
-    ok2, res = verify_phone_otp(phone, code, ticket if isinstance(ticket, str) else "")
-    if not ok2:
-        return False, f"OTP/login TikTok gagal: {res}"
-    sid = _upsert_sender(owner_id, username=username or None, phone=phone,
-                         email=email or None, password=password or None,
-                         cookie=res, proxy=proxy or None, geo=geo)
-    return True, f"sender #{sid} ditambahkan + cookie TikTok tersimpan"
-
 def sign_in_password(owner_id: int, identifier: str, password: str,
                      proxy: str = "", geo: str = "id"):
     if not identifier or not password:
         return False, "identifier dan password TikTok wajib"
-    ok, res = login_password(identifier, password)
+    ok, res = login_password(identifier, password, proxy or None)
     if not ok:
         return False, f"login TikTok gagal: {res}"
     is_phone = identifier.startswith("+")
@@ -85,7 +63,7 @@ def add_cookie_sender(owner_id: int, cookie: str, username: str = "",
 def list_senders() -> list[dict]:
     conn = connect()
     rows = conn.execute(
-        "SELECT id, owner_id, username, phone, email, geo, active, created_at, "
+        "SELECT id, owner_id, username, phone, email, geo, proxy, active, created_at, "
         "(cookie_enc != '' AND cookie_enc IS NOT NULL) AS has_cookie "
         "FROM senders ORDER BY id"
     ).fetchall()
