@@ -2,6 +2,8 @@
 import json, re, sys, urllib.parse, urllib.request, urllib.error
 
 LIVE_PAGE = "https://www.tiktok.com/@{uid}/live"
+API_LIVE_USER = "https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId={uid}"
+WEBCAST_INFO = "https://webcast.tiktok.com/webcast/room/info_by_user/?unique_id={uid}&aid=1988"
 WEBCAST_REPORT = "https://webcast.tiktok.com/webcast/room/report/"
 UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
@@ -18,24 +20,34 @@ def http(url, method="GET", body=None, headers=None, timeout=12):
     except Exception as e:
         return -1, f"CONN_ERR: {e}"
 
-def resolve_room_id(uid):
-    st, page = http(LIVE_PAGE.format(uid=uid), headers={"User-Agent": UA, "Referer": "https://www.tiktok.com/"})
-    if st == 200:
-        m = re.search(r'"roomId"\s*:\s*"?(\d{15,22})"?', page) or re.search(r'room_id=(\d{15,22})', page)
-        if m: return m.group(1)
-    st, body = http(f"https://webcast.tiktok.com/webcast/room/info_by_user/?unique_id={uid}&aid=1988",
-                    headers={"User-Agent": UA, "Referer": "https://www.tiktok.com/"})
-    if st == 200:
-        m = re.search(r'"roomId"\s*:\s*"?(\d{15,22})"?', body)
+def _rid_from(text):
+    if not text: return None
+    for p in (r'"roomId"\s*:\s*"?(\d{15,22})"?', r'\\"roomId\\"\s*:\s*\\"(\d{15,22})\\"',
+              r'"room_id"\s*:\s*"?(\d{15,22})"?', r'"id_str"\s*:\s*"(\d{15,22})"'):
+        m = re.search(p, text)
         if m: return m.group(1)
     return None
 
+def resolve_room_id(uid):
+    for url in (API_LIVE_USER.format(uid=uid), WEBCAST_INFO.format(uid=uid)):
+        st, body = http(url, headers={"User-Agent": UA, "Referer": "https://www.tiktok.com/"})
+        print(f"resolve {url[:60]}... HTTP {st}")
+        if st == 200:
+            r = _rid_from(body)
+            if r: return r
+    st, page = http(LIVE_PAGE.format(uid=uid), headers={"User-Agent": UA, "Referer": "https://www.tiktok.com/"})
+    print(f"resolve live page HTTP {st}")
+    return _rid_from(page) if st == 200 else None
+
 def show(tag, st, body):
-    print(f"[{tag}] HTTP {st} -> {body[:280]!r}")
+    print(f"[{tag}] HTTP {st} -> {body[:260]!r}")
 
 def main():
-    uid = sys.argv[1] if len(sys.argv) > 1 else input("username (@xxx): ").strip().lstrip("@")
-    rid = resolve_room_id(uid)
+    arg = sys.argv[1] if len(sys.argv) > 1 else input("room_id / @username: ").strip()
+    if arg.isdigit() and 15 <= len(arg) <= 22:
+        rid = arg
+    else:
+        rid = resolve_room_id(arg.lstrip("@"))
     print("room_id:", rid)
     if not rid: return
 
