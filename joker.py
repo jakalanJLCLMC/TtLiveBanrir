@@ -134,15 +134,76 @@ def load_targets():
 def save_targets(targets):
     TARGETS_FILE.write_text(json.dumps(targets, indent=2))
 
+# ---------- resolve (short link + long link + @username) ----------
+def _follow(url, hops=5):
+    """follow redirect (short link -> long URL). return (final_url, html_snippet)"""
+    u = url.strip()
+    ua = random.choice(UA_POOL)
+    for _ in range(hops):
+        req = urllib.request.Request(u, method="GET", headers={"User-Agent": ua})
+        try:
+            with _opener(None).open(req, timeout=10) as r:
+                final = r.geturl()
+                html = r.read(200000).decode("utf-8", "replace")
+                return final, html
+        except urllib.error.HTTPError as e:
+            try:
+                loc = e.headers.get("Location")
+            except Exception:
+                loc = None
+            if loc:
+                u = loc
+                continue
+            return u, ""
+        except Exception:
+            return u, ""
+    return u, ""
+
+def _extract_uid(text):
+    if not text:
+        return None
+    patterns = [
+        r"tiktok\.com/@([\w.\-]+)",
+        r"vt\.tiktok\.com/@([\w.\-]+)",
+        r"m\.tiktok\.com/@([\w.\-]+)",
+        r"uniqueId=([\w.\-]+)",
+        r'property="og:url"\s+content="[^"]*@([\w.\-]+)',
+        r'"uniqueId"\s*:\s*"([\w.\-]+)"',
+        r"@([\w.\-]{2,30})",
+    ]
+    for p in patterns:
+        m = re.search(p, text)
+        if m:
+            return m.group(1).strip().lstrip("@")
+    return None
+
 def resolve_room(url_or_uid):
-    m = re.search(r"tiktok\.com/@([\w.\-]+)/live", url_or_uid)
-    uid = m.group(1) if m else url_or_uid.lstrip("@").strip().split("?")[0]
+    raw = url_or_uid.strip()
+    if raw.startswith("@"):
+        uid = raw.lstrip("@").strip()
+    elif raw.startswith("http"):
+        uid = _extract_uid(raw)
+        if not uid:
+            print("[*] short link -> follow redirect...")
+            final, html = _follow(raw)
+            print(f"[*] final url: {final[:120]}")
+            uid = _extract_uid(final) or _extract_uid(html)
+    else:
+        uid = raw.split("?")[0].lstrip("@").strip()
+
+    if not uid:
+        print("[x] username tidak ketemu. buka link di browser, copy URL yang ada @user/live")
+        return None
+
+    print(f"[*] unique_id: @{uid}")
     status, body = _http(LIVE_DETAIL.format(uid=uid), headers={"User-Agent": random.choice(UA_POOL)})
     if status != 200:
+        print(f"[x] live detail HTTP {status}")
         return None
     try:
         j = json.loads(body)
     except Exception:
+        print("[x] response bukan JSON")
         return None
     room = (j.get("data") or {}).get("liveRoom") or j.get("liveRoom")
     if not room or not room.get("roomId"):
