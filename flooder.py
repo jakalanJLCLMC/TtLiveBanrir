@@ -1,5 +1,4 @@
 # language: Python 3.11, file: flooder.py, target: Termux/Linux
-# stdlib only — urllib, no requests
 import urllib.request, urllib.parse, urllib.error, json, time, random, threading, re
 from signer import sign_params
 
@@ -17,6 +16,7 @@ REPORT_REASON = 2
 GEO_HEADERS = {
     "id": {"Accept-Language": "id-ID,id;q=0.9,en;q=0.8"},
     "no": {"Accept-Language": "nb-NO,nb;q=0.9,en;q=0.8"},
+    "my": {"Accept-Language": "ms-MY,ms;q=0.9,en;q=0.8"},
     "us": {"Accept-Language": "en-US,en;q=0.9"},
 }
 
@@ -25,39 +25,48 @@ UA_POOL = [
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
 ]
 
-def _http_post(url, data, headers, cookie="", timeout=8):
+def _opener(proxy: str | None):
+    if proxy:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
+    return urllib.request.build_opener()
+
+def _http_post(url, data, headers, cookie="", proxy=None, timeout=8):
     encoded = urllib.parse.urlencode(data).encode()
     req = urllib.request.Request(url, data=encoded, method="POST")
     for k, v in headers.items():
         req.add_header(k, v)
     if cookie:
         req.add_header("Cookie", cookie)
+    op = _opener(proxy)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with op.open(req, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")
     except Exception as e:
         return -1, str(e)
 
-def _http_get(url, headers, cookie="", timeout=10):
+def _http_get(url, headers, cookie="", proxy=None, timeout=10):
     req = urllib.request.Request(url, method="GET")
     for k, v in headers.items():
         req.add_header(k, v)
     if cookie:
         req.add_header("Cookie", cookie)
+    op = _opener(proxy)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with op.open(req, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")
     except Exception as e:
         return -1, str(e)
 
-def resolve_room(url_or_uid: str) -> dict | None:
+def resolve_room(url_or_uid: str, proxy: str | None = None) -> dict | None:
     m = re.search(r"tiktok\.com/@([\w.\-]+)/live", url_or_uid)
     uid = m.group(1) if m else url_or_uid.lstrip("@").strip()
-    status, body = _http_get(LIVE_DETAIL.format(uid=uid), {"User-Agent": random.choice(UA_POOL)})
+    status, body = _http_get(LIVE_DETAIL.format(uid=uid), {"User-Agent": random.choice(UA_POOL)}, proxy=proxy)
     if status != 200:
         return None
     try:
@@ -75,6 +84,7 @@ class SenderRunner:
         self.ua = random.choice(UA_POOL)
         self.cookie = sender.get("cookie", "")
         self.geo = sender.get("geo", "id")
+        self.proxy = sender.get("proxy") or None
         self.headers = {"User-Agent": self.ua, "Referer": "https://www.tiktok.com/",
                         "Accept": "application/json, text/plain, */*"}
         self.headers.update(GEO_HEADERS.get(self.geo, {}))
@@ -84,7 +94,7 @@ class SenderRunner:
         self.warmed = False
 
     def warmup(self, room):
-        _http_get(LIVE_DETAIL.format(uid=room["unique_id"]), self.headers, self.cookie)
+        _http_get(LIVE_DETAIL.format(uid=room["unique_id"]), self.headers, self.cookie, proxy=self.proxy)
         time.sleep(random.uniform(*WARMUP_SECONDS))
         self.warmed = True
 
@@ -104,7 +114,7 @@ class SenderRunner:
             "enter_from": "live_detail",
         }
         signed = sign_params(params, self.ua)
-        status, body = _http_post(REPORT_URL, signed, self.headers, self.cookie)
+        status, body = _http_post(REPORT_URL, signed, self.headers, self.cookie, proxy=self.proxy)
         if status == 429:
             return 429
         try:
@@ -112,17 +122,22 @@ class SenderRunner:
         except Exception:
             return -1
 
-_ip_lock = threading.Lock()
-_ip_tokens = [IP_RATE_LIMIT_PER_MIN, time.time()]
+_buckets: dict[str, list] = {}
+_bucket_lock = threading.Lock()
 
-def ip_ok() -> bool:
-    with _ip_lock:
+def ip_ok(proxy: str | None) -> bool:
+    key = proxy or "direct"
+    with _bucket_lock:
         now = time.time()
-        elapsed = now - _ip_tokens[1]
-        _ip_tokens[0] = min(IP_RATE_LIMIT_PER_MIN, _ip_tokens[0] + elapsed * (IP_RATE_LIMIT_PER_MIN / 60.0))
-        _ip_tokens[1] = now
-        if _ip_tokens[0] < 1: return False
-        _ip_tokens[0] -= 1
+        if key not in _buckets:
+            _buckets[key] = [IP_RATE_LIMIT_PER_MIN, now]
+        b = _buckets[key]
+        elapsed = now - b[1]
+        b[0] = min(IP_RATE_LIMIT_PER_MIN, b[0] + elapsed * (IP_RATE_LIMIT_PER_MIN / 60.0))
+        b[1] = now
+        if b[0] < 1:
+            return False
+        b[0] -= 1
         return True
 
 def run_flood(room: dict, senders: list[dict], on_update=None) -> dict:
@@ -137,7 +152,7 @@ def run_flood(room: dict, senders: list[dict], on_update=None) -> dict:
         while not stop.is_set():
             if not runner.ready():
                 time.sleep(1.0); continue
-            if not ip_ok():
+            if not ip_ok(runner.proxy):
                 time.sleep(0.5); continue
             code = runner.report(room)
             runner.last_sent = time.time()
